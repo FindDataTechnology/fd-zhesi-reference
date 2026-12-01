@@ -13,6 +13,7 @@ authors = [{ name = "FindDataTechnology" }]
 dependencies = [
     "fastmcp>=4.2.4,<5",
     "pyjwt[crypto]>=2.8",
+    "fd-line-auth>=0.1.1",
     "click",
     "uvicorn",
     "httpx",
