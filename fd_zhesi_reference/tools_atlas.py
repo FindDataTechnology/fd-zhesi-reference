@@ -92,6 +92,27 @@ def _match_people(conn: sqlite3.Connection, name: str) -> list[sqlite3.Row]:
     return hits
 
 
+def _dedupe_by_name(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """按同一个人归一：重复实体的 name_pt 会不同（孟子 94 Mengzi / 295 Mêncio），
+    故取 zh→en→pt 首个非空名作键，只保留排序后（影响力最高）的那条。"""
+    seen: set[str] = set()
+    out: list[sqlite3.Row] = []
+    for row in rows:
+        key = next(
+            (
+                (row[col] or "").strip().casefold()
+                for col in ("name_zh", "name_en", "name_pt")
+                if (row[col] or "").strip()
+            ),
+            str(row["atlas_id"]),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
+
+
 def query_philosopher(settings: Settings, name: str) -> dict:
     """philosopher_query 的实现（register 时绑定 settings 闭包）。"""
     conn = settings.connect()
@@ -130,14 +151,14 @@ def query_relation(settings: Settings, source: str, target: str) -> dict:
                 "reason": "not_ingested",
                 "hint": "Atlas 种子图谱尚未摄取（运行 scripts/ingest_atlas.py 后可查）",
             }
-        src_rows = _match_people(conn, source)
+        src_rows = _dedupe_by_name(_match_people(conn, source))
         if not src_rows:
             return {
                 "results": [],
                 "reason": "unknown_entity",
                 "hint": f"无法解析 source={source!r}：Atlas 图谱（{total} 人）中无匹配",
             }
-        tgt_rows = _match_people(conn, target)
+        tgt_rows = _dedupe_by_name(_match_people(conn, target))
         if not tgt_rows:
             return {
                 "results": [],
@@ -184,6 +205,11 @@ def query_relation(settings: Settings, source: str, target: str) -> dict:
                 "target": [_person(row) for row in tgt_rows],
             }
         edges.sort(key=lambda e: (e["direction"] != "forward", -e["weight"]))
+        # 同一对 (from,to) 只留权重最高的一条（排序后首条）
+        deduped: dict[tuple[int, int], dict] = {}
+        for edge in edges:
+            deduped.setdefault((edge["from"], edge["to"]), edge)
+        edges = list(deduped.values())
         return {
             "results": edges,
             "source": [_person(row) for row in src_rows],

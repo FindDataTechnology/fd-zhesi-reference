@@ -224,6 +224,52 @@ async def test_relation_query_known_people_no_edge(ingested: Settings) -> None:
     assert res["target"][0]["name"]["pt"] == "Heráclito"
 
 
+async def test_relation_query_dedupes_duplicate_entities(tmp_path: Path) -> None:
+    """种子库同名重复实体（孟子 94/295、韓非 96/297）不得把冲突边合并进结果。
+
+    旧实现按 atlas_id 分别拼边，返回 2 条冲突权重边 → 红。
+    """
+    settings = Settings(db_path=str(tmp_path / "dup.db"))
+    conn = settings.connect()
+    schema.init(conn)
+    people = [
+        (90, "Confúcio", "Confucius", "孔子", 10.0),
+        (94, "Mengzi", "Mencius", "孟子", 7.0),
+        (295, "Mêncio", "Mencius", "孟子", 9.0),
+        (95, "Xunzi", "Xunzi", "荀子", 5.0),
+        (96, "Han Fei", "Han Fei", "韓非", 6.0),
+        (297, "Han Feizi", "Han Fei", "韓非", 7.0),
+    ]
+    for aid, pt, en, zh, score in people:
+        conn.execute(
+            "INSERT INTO philosophers (atlas_id,name_pt,name_en,name_zh,"
+            "influence_score,ingested_at) VALUES (?,?,?,?,?,?)",
+            (aid, pt, en, zh, score, "2026-12-04T00:00:00Z"),
+        )
+    for sid, tid, weight in [(90, 94, 0.7), (90, 295, 0.8), (95, 96, 0.5), (95, 297, 0.6)]:
+        conn.execute(
+            "INSERT INTO relations (source_id,target_id,weight,polarity,ingested_at)"
+            " VALUES (?,?,?,?,?)",
+            (sid, tid, weight, "positive", "2026-12-04T00:00:00Z"),
+        )
+    conn.commit()
+    conn.close()
+    mcp = create_server(settings)
+
+    for source, target, weight, dup_name in [
+        ("孟子", "孔子", 0.8, "孟子"),   # 引用 influence 最高的 295
+        ("荀子", "韓非", 0.6, "韓非"),   # 引用 influence 最高的 297
+    ]:
+        res = await call_tool(mcp, "relation_query", source=source, target=target)
+        assert len(res["results"]) == 1, res["results"]
+        assert res["results"][0]["weight"] == weight
+        pairs = [(e["from"], e["to"]) for e in res["results"]]
+        assert len(pairs) == len(set(pairs))  # (from,to) 不重复
+        # 同名实体只留一条人物摘要
+        side = [p for p in res["source"] + res["target"] if p["name"]["zh"] == dup_name]
+        assert len(side) == 1
+
+
 # ------------------------------------------------------- 骨架契约兼容性 ----
 async def test_missing_table_still_honest_error() -> None:
     """:memory: 库从未初始化（骨架状态）→ 保持骨架期诚实错误，不编造。"""
