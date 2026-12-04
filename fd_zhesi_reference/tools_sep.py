@@ -154,6 +154,13 @@ async def concept_lookup(term: str) -> dict:
     if not query:
         return {"results": [], "reason": "not_indexed"}
 
+    # 这里唯一会写库的是 SEP 结果缓存（`_write_cache`）。line:read 票只能读：
+    # 命中缓存照常返回，未命中照常查 SEP，只是**不落缓存**——read 票不写库。
+    from .auth import current_identity
+
+    _ident = current_identity()
+    can_persist = _ident is None or _ident.can_write
+
     conn = settings.connect()
     try:
         schema.init(conn)
@@ -181,7 +188,7 @@ async def concept_lookup(term: str) -> dict:
             )
             for h in hits
         ]
-        retrieved_at = _write_cache(conn, query, hits)
+        retrieved_at = _write_cache(conn, query, hits) if can_persist else _now_iso()
         return {"results": [h.as_dict() for h in hits], "provenance": _as_of(hits, retrieved_at)}
     finally:
         conn.close()
